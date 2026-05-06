@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>BMChat</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+<div class="app">
+
+<!-- SIDEBAR -->
+<div class="sidebar">
+<h3 style="padding:10px;">Friends</h3>
+<div id="friends"></div>
+
+<h3 style="padding:10px;">Requests</h3>
+<div id="requests"></div>
+</div>
+
+<!-- MAIN -->
+<div class="main">
+
+<div class="header">
+  <span>BM Live-Chat</span>
+  <span id="notif">🔔 0</span>
+</div>
+
+<!-- FEED -->
+<div class="feed" id="feed">
+
+<textarea id="postText" placeholder="What's on your mind?" style="width:100%;height:60px;"></textarea>
+<button onclick="createPost()">Post</button>
+
+<div id="posts"></div>
+
+</div>
+
+<!-- CHAT -->
+<div class="chat" id="chat">
+
+<div class="messages" id="messages"></div>
+
+<div class="input">
+  <input id="msg" placeholder="Message">
+  <button onclick="sendMsg()">Send</button>
+</div>
+
+<input type="file" id="img" />
+</div>
+
+</div>
+</div>
+
+<script type="module">
+
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import {
+  getDatabase, ref, push, onChildAdded,
+  set, get, onValue, update, runTransaction, off
+} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+
+import {
+  getAuth,
+  onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+import {
+  getStorage,
+  ref as sRef,
+  uploadBytes,
+  getDownloadURL
+} from "https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js";
+
+/* FIREBASE */
+const firebaseConfig = {
+  apiKey:"AIzaSyD36DnZoD1McNoem7dXRO9UMRfLIp0ZlRw",
+  authDomain:"bm-chat-app-cea88.firebaseapp.com",
+  databaseURL:"https://bm-chat-app-cea88-default-rtdb.firebaseio.com",
+  projectId:"bm-chat-app-cea88",
+  storageBucket:"bm-chat-app-cea88.appspot.com",
+  messagingSenderId:"950562066824",
+  appId:"1:950562066824:web:b8c5aeed1e1acd7d22ea3d"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
+const auth = getAuth(app);
+const storage = getStorage(app);
+
+/* DOM */
+const friends = document.getElementById("friends");
+const requests = document.getElementById("requests");
+const posts = document.getElementById("posts");
+const chat = document.getElementById("chat");
+const feed = document.getElementById("feed");
+const messages = document.getElementById("messages");
+const msg = document.getElementById("msg");
+const img = document.getElementById("img");
+const postText = document.getElementById("postText");
+
+/* STATE */
+let uid="", name="", chatWith=null;
+let chatListener=null;
+
+/* CHAT ID */
+function chatId(a,b){
+  return [a,b].sort().join("_");
+}
+
+/* AUTH */
+onAuthStateChanged(auth,async(user)=>{
+  if(!user) return;
+
+  uid=user.uid;
+
+  const snap=await get(ref(db,"users/"+uid));
+  name=snap.val()?.firstName || "User";
+
+  loadPosts();
+  loadFriends();
+  loadRequests();
+});
+
+/* FRIEND REQUEST */
+window.sendRequest = async (targetId)=>{
+  await set(ref(db,"requests/"+targetId+"/"+uid),{
+    from:uid,
+    name
+  });
+};
+
+window.accept = async (fromId)=>{
+  await set(ref(db,"friends/"+uid+"/"+fromId),true);
+  await set(ref(db,"friends/"+fromId+"/"+uid),true);
+  await set(ref(db,"requests/"+uid+"/"+fromId),null);
+};
+
+/* FRIENDS */
+function loadFriends(){
+  onValue(ref(db,"friends/"+uid),(snap)=>{
+    friends.innerHTML="";
+
+    snap.forEach(async(f)=>{
+      const id=f.key;
+      const u=await get(ref(db,"users/"+id));
+
+      const div=document.createElement("div");
+      div.className="section";
+      div.innerText=u.val()?.firstName || "User";
+
+      div.onclick=()=>openChat(id);
+
+      friends.appendChild(div);
+    });
+  });
+}
+
+/* REQUESTS */
+function loadRequests(){
+  onValue(ref(db,"requests/"+uid),(snap)=>{
+    requests.innerHTML="";
+
+    snap.forEach(r=>{
+      const div=document.createElement("div");
+      div.className="section";
+
+      div.innerHTML=`
+        ${r.val().name}
+        <button onclick="accept('${r.key}')">Accept</button>
+      `;
+
+      requests.appendChild(div);
+    });
+  });
+}
+
+/* POSTS */
+window.createPost=()=>{
+  if(!postText.value) return;
+
+  push(ref(db,"posts"),{
+    uid,
+    name,
+    text:postText.value,
+    likes:0,
+    time:Date.now()
+  });
+
+  postText.value="";
+};
+
+function loadPosts(){
+  onChildAdded(ref(db,"posts"),(s)=>{
+    const p=s.val();
+
+    const div=document.createElement("div");
+    div.className="post";
+
+    div.innerHTML=`
+      <b>${p.name}</b>
+      <p>${p.text}</p>
+      ❤️ ${p.likes || 0}
+      <button onclick="like('${s.key}')">Like</button>
+    `;
+
+    posts.prepend(div);
+  });
+}
+
+/* SAFE LIKE (FIXED) */
+window.like=(id)=>{
+  runTransaction(ref(db,"posts/"+id+"/likes"),(v)=>{
+    return (v || 0) + 1;
+  });
+};
+
+/* CHAT OPEN */
+window.openChat=(id)=>{
+  chatWith=id;
+
+  chat.style.display="flex";
+  feed.style.display="none";
+
+  loadChat();
+};
+
+/* CLEAN CHAT LISTENER FIX */
+function loadChat(){
+
+  messages.innerHTML="";
+
+  if(chatListener){
+    off(chatListener);
+  }
+
+  const path = ref(db,"chats/"+chatId(uid,chatWith));
+
+  chatListener = path;
+
+  onChildAdded(path,(s)=>{
+    const m=s.val();
+
+    const div=document.createElement("div");
+    div.className="msg "+(m.uid===uid?"me":"other");
+
+    div.innerHTML=`
+      <p>${m.text || ""}</p>
+      ${m.image ? `<img src="${m.image}" width="100">` : ""}
+    `;
+
+    messages.appendChild(div);
+  });
+}
+
+/* SEND MESSAGE */
+window.sendMsg=async()=>{
+
+  if(!chatWith) return;
+
+  let imgURL="";
+
+  if(img.files[0]){
+    if(!img.files[0].type.startsWith("image/")) return;
+
+    const imgRef=sRef(storage,"chat/"+Date.now());
+    await uploadBytes(imgRef,img.files[0]);
+    imgURL=await getDownloadURL(imgRef);
+  }
+
+  push(ref(db,"chats/"+chatId(uid,chatWith)),{
+    uid,
+    text:msg.value,
+    image:imgURL
+  });
+
+  msg.value="";
+  img.value="";
+};
+
+</script>
+</body>
+</html>
